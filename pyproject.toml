@@ -8,7 +8,7 @@ authors = [
 ]
 requires-python = ">=3.12,<3.13"
 dependencies = [
-    "arkitekt[all]>=19.0.0",
+    "arkitekt[all]>=19.9.0",
     # Verifies the signed challenges of a hub that pins its services' keys. Optional in
     # fakts (not every platform has a wheel); this image's platforms all do.
     "fakts[crypto]>=6.4.2",
@@ -18,9 +18,9 @@ dependencies = [
     "kabinet>=10.0.0",
     # 9.1: ImplementationAgentFilter.caller_of, how auto_install finds its callers.
     # 11.1: the client carries the scopes its operations need (RekuestApi.__scopes__).
-    "rekuest>=19.1.0",
+    "rekuest>=19.7.0",
     # 4.7.3: a call to a chosen implementation (the caller's own agent) goes to it.
-    "arkitekt-runtime>=11.0.0",
+    "arkitekt-runtime>=11.5.0",
     # 5.2: the client carries the lok scopes its operations need (Unlok.__scopes__), which
     # the engine's manifest asks for and konstruktor approves it with.
     "unlok>=6.0.0",

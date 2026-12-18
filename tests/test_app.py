@@ -14,6 +14,7 @@ from types import SimpleNamespace
 
 import docker.errors
 import pytest
+from koil import Koil
 from koil.bridge import run_threaded
 from koil.errors import ThreadCancelledError
 from rath.operation import GraphQLException
@@ -844,7 +845,9 @@ def auto_install(monkeypatch, rekuest, task, approvals=()):
     monkeypatch.setattr(D, "_select_resource", lambda _c, _f: None)
     monkeypatch.setattr(D, "_deploy_flavour", lambda _k, _u, _t, _c, f, a: deployed.append((f.name, a)) or "pod")
     definition = SimpleNamespace(id="d1", name="segment")
-    pod = D.auto_install.__wrapped__(definition, make_ctx(FakeDocker()), kabinet, SimpleNamespace(), rekuest, task)
+    # As the runtime runs it: inside koil, which an untyped call's `to()` needs.
+    with Koil():
+        pod = D.auto_install.__wrapped__(definition, make_ctx(FakeDocker()), kabinet, SimpleNamespace(), rekuest, task)
     return pod, deployed
 
 
