@@ -2,6 +2,17 @@
 
 <!-- version list -->
 
+## v4.0.14 (2026-12-18)
+
+### Bug Fixes
+
+- Runs on arkitekt 19
+  ([`0d00dce`](https://github.com/arkitektio/plugin_engine/commit/0d00dce29d0aa622612f91e4d12a58a3b15b23bc))
+
+- Runs on arkitekt 19.9, rekuest 19.7 and mikro 16.2
+  ([`b0014c1`](https://github.com/arkitektio/plugin_engine/commit/b0014c11253d45d5b82fee096cfee698d80ed4c3))
+
+
 ## v4.0.13 (2026-11-24)
 
 ### Bug Fixes
