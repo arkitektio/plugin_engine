@@ -2,6 +2,19 @@
 
 <!-- version list -->
 
+## v4.0.15 (2026-12-28)
+
+### Bug Fixes
+
+- Upgrading the engine or losing the hub no longer costs the apps it runs
+  ([`e187be1`](https://github.com/arkitektio/plugin_engine/commit/e187be18d189183f05e87d49d143e0aa0322bcd9))
+
+### Build System
+
+- Require the kabinet client that declares an instance id
+  ([`b6d6db7`](https://github.com/arkitektio/plugin_engine/commit/b6d6db7949c1eec65e3db5bbb71f00f12f336781))
+
+
 ## v4.0.14 (2026-12-18)
 
 ### Bug Fixes
