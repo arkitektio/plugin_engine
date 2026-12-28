@@ -2,6 +2,14 @@
 
 <!-- version list -->
 
+## v4.2.0 (2026-12-28)
+
+### Features
+
+- An app gets the shared memory it asks for, and is refused what this engine does not grant
+  ([`dcc5012`](https://github.com/arkitektio/plugin_engine/commit/dcc5012b338e3334013cdbdec8681034fb88a727))
+
+
 ## v4.1.0 (2026-12-28)
 
 ### Features
