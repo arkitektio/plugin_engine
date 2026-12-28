@@ -478,7 +478,7 @@ def test_an_unreadable_key_mandate_is_retried_later():
 
 def launch(docker_client, kabinet, ctx=None):
     release = SimpleNamespace(app=SimpleNamespace(identifier="app"), version="1.0")
-    flavour = SimpleNamespace(id="f", release=release, image=SimpleNamespace(image_string="app@sha256:abc"), selectors=[])
+    flavour = SimpleNamespace(id="f", release=release, image=SimpleNamespace(image_string="app@sha256:abc"), selectors=[], capabilities=None)
     return D._launch(
         kabinet,
         ctx or make_ctx(docker_client),
@@ -560,7 +560,7 @@ def test_a_key_nobody_runs_is_revoked():
     revoked = []
     unlok = SimpleNamespace(revoke_mandate=revoked.append)
     release = SimpleNamespace(app=SimpleNamespace(identifier="app"), version="1.0")
-    flavour = SimpleNamespace(id="f", release=release, image=SimpleNamespace(image_string="app@sha256:abc"), selectors=[])
+    flavour = SimpleNamespace(id="f", release=release, image=SimpleNamespace(image_string="app@sha256:abc"), selectors=[], capabilities=None)
 
     with pytest.raises(docker.errors.APIError):
         D._launch_keyed(
@@ -713,6 +713,23 @@ def test_only_digest_pinned_images_are_placed():
     with pytest.raises(D.PlacementError, match="by digest"):
         D._check_image(tagged)
     D._check_image(pinned)
+
+
+def test_an_app_gets_the_capabilities_this_engine_grants_and_is_refused_for_the_others():
+    def flavour(*capabilities):
+        return SimpleNamespace(
+            name="vanilla",
+            capabilities=[SimpleNamespace(**{"required": True, "min": None, "name": c["kind"], **c}) for c in capabilities],
+        )
+
+    granted = flavour({"kind": "shared_memory", "min": 2048}, {"kind": "internet"})
+    assert D._check_capabilities(granted) == []
+    assert D._shm_size(granted) == {"shm_size": "2048m"}
+    assert D._check_capabilities(flavour({"kind": "device", "required": False})) == ["device (device)"]
+    # Also a kind this engine never heard of.
+    for kind in ("container_engine", "teleporter"):
+        with pytest.raises(D.PlacementError, match=kind):
+            D._check_capabilities(flavour({"kind": kind}))
 
 
 # --- upgrade waits for the new app to enroll -------------------------------------------------
@@ -885,7 +902,7 @@ class CallerRekuest:
 
 def flavour(name, release_id):
     release = SimpleNamespace(id=release_id, version="1.0", app=SimpleNamespace(identifier="segmenter"))
-    return SimpleNamespace(id=f"flavour-{name}", name=name, release=release)
+    return SimpleNamespace(id=f"flavour-{name}", capabilities=None, name=name, release=release)
 
 
 def auto_install(monkeypatch, rekuest, task, approvals=()):

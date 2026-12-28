@@ -23,6 +23,13 @@ and the mandate at every login. Once the app has logged in the monitor records i
 id on the pod. Removing a pod revokes its key, which deletes its client; revoking the
 approval's mandate revokes every key issued under it.
 
+Capabilities
+------------
+A flavour names what it must be granted here (arkitekt-spec's capabilities). The engine
+grants more shared memory; ``internet`` every container has already, so it is not
+enforced. Everything else needs a choice about this machine, or is as good as root on it:
+a flavour that requires it is refused, one that can do without runs without.
+
 State
 -----
 Every container belongs to a pod that exists before it: the deployer registers the pod
@@ -522,6 +529,28 @@ def _device_requests(flavour: ListFlavour) -> list[docker.types.DeviceRequest]:
             # An explicit count is honoured; unset keeps the "--gpus all" behaviour.
             requests.append(docker.types.DeviceRequest(count=selector.count or -1, capabilities=[["gpu"]]))
     return requests
+
+
+#: Capability kinds this engine grants. ``internet`` takes nothing: containers reach it.
+GRANTED_CAPABILITIES = frozenset({"internet", "shared_memory"})
+
+
+def _check_capabilities(flavour: ListFlavour) -> list[str]:
+    """The optional capabilities the app goes without here; refused if it requires one of those."""
+    beyond = [c for c in flavour.capabilities or () if c.kind not in GRANTED_CAPABILITIES]
+    required = [f"{c.name} ({c.kind})" for c in beyond if c.required]
+    if required:
+        raise PlacementError(
+            f"Flavour '{flavour.name}' does not run without {', '.join(required)}, which this engine "
+            "does not grant. Attach the app to this machine with konstruktor instead."
+        )
+    return [f"{c.name} ({c.kind})" for c in beyond]
+
+
+def _shm_size(flavour: ListFlavour) -> dict[str, str]:
+    """The shared memory to run with; Docker's default when none is asked for."""
+    asked = max((c.min or 0 for c in flavour.capabilities or () if c.kind == "shared_memory"), default=0)
+    return {"shm_size": f"{asked}m"} if asked > 64 else {}
 
 
 def _flavour_scopes(flavour: ListFlavour) -> list[str]:
@@ -1230,6 +1259,7 @@ def _start_container(
             **({"FAKTS_ALLOW_INSECURE_TRANSPORT": INSECURE_TRANSPORT} if INSECURE_TRANSPORT else {}),
         },
         device_requests=_device_requests(flavour),
+        **_shm_size(flavour),
     )
 
 
@@ -1303,6 +1333,8 @@ def _deploy_flavour(
         raise PlacementError(f"Flavour '{flavour.name}' does not belong to the approved release.")
     _check_image(flavour)
     _check_scopes(flavour)
+    if without := _check_capabilities(flavour):
+        task.log(f"Runs without {', '.join(without)}: this engine does not grant it.", level=LogLevel.WARN)
     resource = _select_resource(ctx, flavour)
 
     # Pull first: no key is issued for an image this host cannot fetch.
@@ -1335,6 +1367,7 @@ def _best_flavour(ctx: DeployerContext, flavours: Iterable[ListFlavour]) -> List
         try:
             _check_image(flavour)
             _check_scopes(flavour)
+            _check_capabilities(flavour)
             _select_resource(ctx, flavour)
         except PlacementError as e:
             reasons.append(str(e))
@@ -1400,6 +1433,7 @@ def auto_install(
         try:
             _check_image(flavour)
             _check_scopes(flavour)
+            _check_capabilities(flavour)
             _select_resource(context, flavour)
         except PlacementError as e:
             logger.info("skipping flavour %s: %s", flavour.name, e)
