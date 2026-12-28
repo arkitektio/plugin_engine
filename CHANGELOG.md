@@ -2,6 +2,14 @@
 
 <!-- version list -->
 
+## v4.1.0 (2026-12-28)
+
+### Features
+
+- Upgrade asks for the approval it is missing
+  ([`f35f501`](https://github.com/arkitektio/plugin_engine/commit/f35f50185f514161b8694f76684a72aea60baeb8))
+
+
 ## v4.0.15 (2026-12-28)
 
 ### Bug Fixes
