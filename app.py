@@ -33,8 +33,16 @@ verified; the container labels carry the pod, deployment, flavour and key's mand
 Docker events only update statuses. Removing and settling is the sweep's alone: every
 ``DEPLOYER_RECONCILE_SECONDS`` (and at start, which re-adopts what a previous run left
 behind) it compares all containers of this host with all pods of this backend, both
-ways, and acts only on what stayed unmatched for a grace period. A failed pod says why
-in its logs. Images run only by digest, so what runs is what was approved.
+ways, and acts only on what stayed unmatched for a grace period. It removes a container
+only if this very backend started it (``LABEL_BACKEND``); any other without a pod is left
+running and named in the health state. A failed pod says why in its logs. Images run only
+by digest, so what runs is what was approved.
+
+The backend is this installation, not its release: kabinet knows it by the instance id
+below, on this device. Every sweep declares it again, which is its heartbeat.
+
+Docker restarts a crashed app until it stays up, however long the hub is away. One that
+keeps crashing is FAILED meanwhile, since a bug and an outage look alike from here.
 
 Running in a container
 ----------------------
@@ -303,6 +311,8 @@ PAGE_SIZE = 100
 
 LABEL = "arkitekt.live.kabinet"
 LABEL_POD = f"{LABEL}.pod"
+#: The backend that started the container: what gives a sweep leave to remove it.
+LABEL_BACKEND = f"{LABEL}.backend"
 LABEL_DEPLOYMENT = f"{LABEL}.deployment"
 LABEL_FLAVOUR = f"{LABEL}.flavour"
 LABEL_APP = f"{LABEL}.app"
@@ -312,7 +322,10 @@ LABEL_INSTANCE = f"{LABEL}.instance_device"
 #: The child mandate whose key the container logs in with; revoking it retires the app.
 LABEL_KEY_MANDATE = f"{LABEL}.key_mandate"
 
-RESTART_POLICY = {"Name": "on-failure", "MaximumRetryCount": 5}
+RESTART_POLICY = {"Name": "unless-stopped"}
+#: Restarts after which a container is failing, until it has stayed up for STABLE_SECONDS.
+FAILING_RESTARTS = 5
+STABLE_SECONDS = 60
 LOG_TAIL = 200
 
 
@@ -659,7 +672,14 @@ class DeployerHealth:
     last_sweep_at: str | None = None
     containers: int = 0
     pods: int = 0
+    #: Containers marked as this installation's that no pod wants, and another backend
+    #: started: left running, for a person to look at.
+    unclaimed: list[str] = field(default_factory=list)
     last_error: str | None = None
+
+
+#: How kabinet knows this backend. The instance id keeps it across releases of the engine.
+DECLARATION = {"name": f"Docker on {DEPLOYER_ID}", "kind": "docker", "instance_id": DEPLOYER_ID}
 
 
 @app.startup
@@ -669,7 +689,7 @@ async def on_startup(kabinet: Kabinet) -> tuple[DeployerContext, DeployerHealth]
     qualifiers = _host_qualifiers(client)
     logger.info("host qualifiers: %s", qualifiers)
 
-    backend = await kabinet.adeclare_backend(name=f"Docker on {DEPLOYER_ID}", kind="docker")
+    backend = await kabinet.adeclare_backend(**DECLARATION)
     resource = await kabinet.adeclare_resource(
         backend=backend,
         local_id=f"{DEPLOYER_ID}:docker",
@@ -740,7 +760,19 @@ def _all_my_pods(kabinet: Kabinet, ctx: DeployerContext) -> list[Pod]:
     return pods
 
 
+def _keeps_crashing(container: Container) -> bool:
+    """Whether docker restarted it time and again, and it has not stayed up since."""
+    if container.attrs.get("RestartCount", 0) < FAILING_RESTARTS:
+        return False
+    if container.status == "restarting":
+        return True
+    started = container.attrs.get("State", {}).get("StartedAt")
+    return container.status == "running" and _seconds_since(started) < STABLE_SECONDS
+
+
 def _pod_status(container: Container) -> PodStatus:
+    if _keeps_crashing(container):
+        return PodStatus.FAILED
     status = _STATUS.get(container.status, PodStatus.UNKOWN)
     if container.status == "exited" and container.attrs.get("State", {}).get("ExitCode", 0) != 0:
         status = PodStatus.FAILED
@@ -749,6 +781,12 @@ def _pod_status(container: Container) -> PodStatus:
 
 def _exit_reason(container: Container) -> str:
     state = container.attrs.get("State", {})
+    if _keeps_crashing(container):
+        why = "ran out of memory" if state.get("OOMKilled") else f"last exit code {state.get('ExitCode')}"
+        return (
+            f"It keeps crashing ({container.attrs.get('RestartCount')} restarts, {why}). "
+            "It is started again until it stays up."
+        )
     if state.get("OOMKilled"):
         return "The container was killed: it ran out of memory."
     if container.status == "dead":
@@ -756,9 +794,9 @@ def _exit_reason(container: Container) -> str:
     return f"The container exited with code {state.get('ExitCode')}."
 
 
-def _age_seconds(container: Container) -> float:
-    """How long ago docker created the container; 0 when docker does not say."""
-    created = str(container.attrs.get("Created", ""))
+def _seconds_since(stamp: object) -> float:
+    """How long ago a docker timestamp was; 0 when docker does not say."""
+    created = str(stamp or "")
     try:
         # Docker reports nanoseconds; datetime takes microseconds.
         when = datetime.datetime.fromisoformat(re.sub(r"(\.\d{6})\d+", r"\1", created).replace("Z", "+00:00"))
@@ -907,10 +945,26 @@ def _container_gone(kabinet: Kabinet, pod_key: str) -> None:
         _push_logs(kabinet, pod.id, None, header="The container was removed.")
 
 
+def _keep_restarting(container: Container, pod: Pod) -> None:
+    """Give a container from before RESTART_POLICY that policy, and start it again if it
+    had used up its retries. One a person stopped stays stopped."""
+    policy = container.attrs.get("HostConfig", {}).get("RestartPolicy") or {}
+    if policy.get("Name") in (None, RESTART_POLICY["Name"]):
+        return
+    retries = policy.get("MaximumRetryCount") or 0
+    gave_up = container.status == "exited" and 0 < retries <= container.attrs.get("RestartCount", 0)
+    # Started first: the policy is what marks this as done.
+    if gave_up and pod.status != PodStatus.STOPPED:
+        logger.info("%s had used up its %s retries: starting it again", container.name, retries)
+        container.start()
+    container.update(restart_policy=RESTART_POLICY)
+    container.reload()
+
+
 def _remove_if_orphan(kabinet: Kabinet, container: Container) -> None:
-    """Remove a container of ours that no pod wants: only once it is older than the
-    grace period, and only after asking for its pod directly as well as listing."""
-    if _age_seconds(container) < ORPHAN_GRACE_SECONDS:
+    """Remove a container this backend started and no pod wants: only once it is older than
+    the grace period, and only after asking for its pod directly as well as listing."""
+    if _seconds_since(container.attrs.get("Created")) < ORPHAN_GRACE_SECONDS:
         return
     if kabinet.my_pod_at(_pod_key(container)) is not None:
         return  # it has a pod after all (registered after the listing)
@@ -951,6 +1005,7 @@ def _reconcile(kabinet: Kabinet, unlok: Unlok, ctx: DeployerContext, health: Dep
     pods = _all_my_pods(kabinet, ctx)
     by_key = {pod.pod_id: pod for pod in pods}
     errors: list[str] = []
+    unclaimed: list[str] = []
 
     seen: set[str] = set()
     for container in containers:
@@ -959,9 +1014,12 @@ def _reconcile(kabinet: Kabinet, unlok: Unlok, ctx: DeployerContext, health: Dep
         try:
             pod = by_key.get(key)
             if pod is not None:
+                _keep_restarting(container, pod)
                 _converge(kabinet, unlok, ctx, container, pod)
-            else:
+            elif container.labels.get(LABEL_BACKEND) == str(ctx.backend.id):
                 _remove_if_orphan(kabinet, container)
+            else:
+                unclaimed.append(str(container.name))
         except ThreadCancelledError:
             raise
         except Exception as e:  # noqa: BLE001 — retried on the next event / sweep
@@ -986,8 +1044,17 @@ def _reconcile(kabinet: Kabinet, unlok: Unlok, ctx: DeployerContext, health: Dep
 
     health.containers = len(containers)
     health.pods = len(pods)
+    health.unclaimed = sorted(unclaimed)
     health.last_error = errors[-1] if errors else None
     health.last_sweep_at = datetime.datetime.now(datetime.UTC).isoformat(timespec="seconds")
+
+
+def _heartbeat(kabinet: Kabinet, ctx: DeployerContext) -> None:
+    """Declare the backend again. Nothing is swept on another one's word: a backend that was
+    deleted comes back empty, and would make every container an orphan."""
+    declared = kabinet.declare_backend(**DECLARATION)
+    if str(declared.id) != str(ctx.backend.id):
+        raise PlacementError("This engine's backend was deleted in kabinet: restart the engine to register again.")
 
 
 class _EventPump:
@@ -1059,6 +1126,7 @@ def watch_containers(context: DeployerContext, health: DeployerHealth, kabinet: 
                 if time.monotonic() - last_sweep >= RECONCILE_SECONDS:
                     # Set first: a sweep that fails waits for the next interval, not 2 s.
                     last_sweep = time.monotonic()
+                    _heartbeat(kabinet, context)
                     _reconcile(kabinet, unlok, context, health, sweep)
                 try:
                     container_id, pod_key = pump.events.get(timeout=1.0)
@@ -1142,6 +1210,7 @@ def _start_container(
         labels={
             LABEL: DEPLOYER_ID,
             LABEL_POD: pod_key,
+            LABEL_BACKEND: str(ctx.backend.id),
             LABEL_DEPLOYMENT: str(deployment_id),
             LABEL_FLAVOUR: str(flavour.id),
             LABEL_APP: release.app.identifier,
@@ -1413,7 +1482,7 @@ def _restart_pod(context: DeployerContext, kabinet: Kabinet, pod: Pod) -> Pod:
 def stop(pod: Pod, context: DeployerContext, kabinet: Kabinet) -> Pod:
     """Stop
 
-    Stops the container. The on-failure restart policy does not restart a clean stop.
+    Stops the container. It stays stopped until it is started again.
     """
     return _stop_pod(context, kabinet, pod)
 
@@ -1550,7 +1619,7 @@ def upgrade(
     Deploys the newest release of the pod's app that the *same user* approved, and
     removes the old pod once the new app has enrolled. Returns the pod unchanged if no
     newer approved release exists: a newer release nobody approved is not installed.
-    If the new pod fails, the old one is kept and the new one stays for its logs.
+    If the new pod fails, the old one is kept and the new one stays, stopped, for its logs.
     """
     current = pod.deployment.flavour.release
     # The container's own label is authoritative: it names the approval it was started under.
@@ -1575,7 +1644,13 @@ def upgrade(
 
     new_pod = _install(kabinet, unlok, task, context, newest)
     task.log(f"Waiting for {newest.release.version} to enroll before removing {current.version}.", level=LogLevel.INFO)
-    _await_enrolled(kabinet, unlok, task, context, new_pod, UPGRADE_WAIT_SECONDS)
+    try:
+        _await_enrolled(kabinet, unlok, task, context, new_pod, UPGRADE_WAIT_SECONDS)
+    except PlacementError:
+        # Docker would go on starting it, beside the old one.
+        if (failed := _find_container(context, new_pod.pod_id)) is not None:
+            failed.stop()
+        raise
 
     old = _find_container(context, pod.pod_id)
     if old is not None:

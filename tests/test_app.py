@@ -50,7 +50,7 @@ class FakeContainer:
         self.name = f"c-{cid}"
         self.status = status
         self.attrs = {"State": {"ExitCode": exit_code}, "Created": created}
-        self.labels = {D.LABEL: D.DEPLOYER_ID, **labels}
+        self.labels = {D.LABEL: D.DEPLOYER_ID, D.LABEL_BACKEND: "backend", **labels}
         if pod_key:
             self.labels[D.LABEL_POD] = pod_key
         self.removed = False
@@ -73,6 +73,9 @@ class FakeContainer:
     def restart(self):
         self.restarted = True
         self.status = "running"
+
+    def update(self, restart_policy):
+        self.attrs["HostConfig"] = {"RestartPolicy": restart_policy}
 
     def logs(self, tail=200):
         return b"last lines of the app"
@@ -140,6 +143,9 @@ class FakeKabinet:
             raise self.fail_listing
         pods = list(self.pods.values())
         return tuple(pods[offset : offset + (limit or len(pods))])
+
+    def declare_backend(self, name, kind, instance_id):
+        return SimpleNamespace(id="backend")
 
     def my_pod_at(self, local_id):
         return self.pods.get(local_id)
@@ -251,6 +257,18 @@ def test_an_old_container_no_pod_wants_is_removed():
     assert container.removed
 
 
+def test_a_container_another_backend_started_is_never_removed():
+    """An engine that kabinet took for a new backend saw none of its pods, and removed every app."""
+    container = FakeContainer("a", pod_key="a", **{D.LABEL_BACKEND: "the one before"})
+    unlabelled = FakeContainer("b", pod_key="b")
+    del unlabelled.labels[D.LABEL_BACKEND]
+
+    health, _ = reconcile(FakeKabinet(), make_ctx(FakeDocker([container, unlabelled])))
+
+    assert not container.removed and not unlabelled.removed
+    assert health.unclaimed == ["c-a", "c-b"]
+
+
 def test_a_young_container_without_a_pod_is_left_alone():
     container = FakeContainer("a", pod_key="launching", created=now_iso())
     reconcile(FakeKabinet(), make_ctx(FakeDocker([container])))
@@ -353,6 +371,44 @@ def test_a_crashed_container_fails_its_pod_with_the_exit_code_and_logs():
     assert kabinet.pods["a"].status == PodStatus.FAILED
     dump = kabinet.logs["pod-id-a"][-1]
     assert "exited with code 3" in dump and "last lines of the app" in dump
+
+
+def test_an_app_that_keeps_crashing_is_failed_until_it_stays_up():
+    container = FakeContainer("a", pod_key="a", status="restarting", exit_code=1)
+    container.attrs["RestartCount"] = D.FAILING_RESTARTS
+    kabinet, ctx = FakeKabinet([make_pod("a")]), make_ctx(FakeDocker([container]))
+
+    reconcile(kabinet, ctx)
+    assert kabinet.pods["a"].status == PodStatus.FAILED
+    assert "keeps crashing" in kabinet.logs["pod-id-a"][-1]
+
+    container.status = "running"  # one more attempt, and nothing says yet that it holds
+    container.attrs["State"]["StartedAt"] = now_iso()
+    reconcile(kabinet, ctx)
+    assert kabinet.pods["a"].status == PodStatus.FAILED
+
+    container.attrs["State"]["StartedAt"] = OLD
+    reconcile(kabinet, ctx)
+    assert kabinet.pods["a"].status == PodStatus.RUNNING
+
+
+def test_apps_that_gave_up_under_the_old_policy_come_back_and_stopped_ones_do_not():
+    def gave_up(cid):
+        container = FakeContainer(cid, pod_key=cid, status="exited", exit_code=1)
+        container.attrs |= {
+            "RestartCount": 5,
+            "HostConfig": {"RestartPolicy": {"Name": "on-failure", "MaximumRetryCount": 5}},
+        }
+        return container
+
+    crashed, stopped = gave_up("crashed"), gave_up("stopped")
+    kabinet = FakeKabinet([make_pod("crashed", PodStatus.FAILED), make_pod("stopped", PodStatus.STOPPED)])
+
+    reconcile(kabinet, make_ctx(FakeDocker([crashed, stopped])))
+
+    assert crashed.status == "running" and stopped.status == "exited"
+    for container in (crashed, stopped):
+        assert container.attrs["HostConfig"]["RestartPolicy"] == D.RESTART_POLICY
 
 
 def test_a_failure_is_not_overwritten_by_a_stop():
