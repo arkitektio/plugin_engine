@@ -679,7 +679,7 @@ wheels = [
 
 [[package]]
 name = "kabinet"
-version = "10.0.0"
+version = "10.2.0"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "arkitekt-spec" },
@@ -688,9 +688,9 @@ dependencies = [
     { name = "rath" },
     { name = "websockets" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/2f/52/b2fe90f837c40a05103d3ad6181cf8039907d818396085df4e0205b1ae61/kabinet-10.0.0.tar.gz", hash = "sha256:2b3a731a9bf24bbe2d4f4dd0b285ad7f2dbcd94aae6eea2d7f96a6e412d63da0", size = 100329, upload-time = "2026-11-25T13:15:46.716Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/45/16/e929fac8240cc83bb1596a5e3b847f88daecef03ed992893f66597144765/kabinet-10.2.0.tar.gz", hash = "sha256:daff83b9d419461c2bc9dc949894f422532b4cc7d004ead7dfee82171ebd6a41", size = 101691, upload-time = "2026-12-28T16:59:22.682Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/a5/5b/ee6d3e4a88f5fc1cc52d13f22bb1cf171e9cdba768a843ec5623cceb468b/kabinet-10.0.0-py3-none-any.whl", hash = "sha256:a8ce29da09759c679d162866ccc1182bd3e35f83f9916cf6abfaa6db0124ddc5", size = 102789, upload-time = "2026-11-25T13:15:45.446Z" },
+    { url = "https://files.pythonhosted.org/packages/c7/12/ba68313fc887a4000b4992ba08de1a8efa7fdb700193c4a3d27be00d91be/kabinet-10.2.0-py3-none-any.whl", hash = "sha256:4e653f1dd1a0ba8b0e4f115a6cde13cf28d1629d80bf465c6b9a1288f92a0eda", size = 104202, upload-time = "2026-12-28T16:59:21.426Z" },
 ]
 
 [[package]]
@@ -1074,7 +1074,7 @@ requires-dist = [
     { name = "arkitekt-runtime", specifier = ">=11.5.0" },
     { name = "docker" },
     { name = "fakts", extras = ["crypto"], specifier = ">=6.4.2" },
-    { name = "kabinet", specifier = ">=10.0.0" },
+    { name = "kabinet", specifier = ">=10.2.0" },
     { name = "rekuest", specifier = ">=19.7.0" },
     { name = "unlok", specifier = ">=6.0.0" },
 ]
