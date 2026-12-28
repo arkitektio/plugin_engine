@@ -1612,13 +1612,13 @@ def _await_enrolled(
 
 @app.action(effects=Effects.IRREVERSIBLE, logo=UPGRADE_LOGO)
 def upgrade(
-    pod: Pod, context: DeployerContext, kabinet: Kabinet, unlok: Unlok, task: Task
+    pod: Pod, context: DeployerContext, kabinet: Kabinet, unlok: Unlok, rekuest: Rekuest, task: Task
 ) -> Pod:
     """Upgrade
 
-    Deploys the newest release of the pod's app that the *same user* approved, and
-    removes the old pod once the new app has enrolled. Returns the pod unchanged if no
-    newer approved release exists: a newer release nobody approved is not installed.
+    Deploys the newest release of the pod's app, and removes the old pod once the new app
+    has enrolled. The *same user* must have approved it: when they have not, asks the app
+    this was called from for their approval. Returns the pod unchanged if it runs the newest.
     If the new pod fails, the old one is kept and the new one stays, stopped, for its logs.
     """
     current = pod.deployment.flavour.release
@@ -1628,19 +1628,24 @@ def upgrade(
     )
     if approval_id is None:
         raise PlacementError("This pod was deployed without an approval; install an approved release instead.")
-    approver = kabinet.get_release_approval(approval_id).approver.sub
-    candidates = [
-        a
-        for a in _usable_approvals(kabinet, context)
-        if a.release.app.identifier == current.app.identifier and a.approver.sub == approver
-    ]
-    newest = max(candidates, key=lambda a: _version_tuple(a.release.version), default=None)
-    if newest is None or _version_tuple(newest.release.version) <= _version_tuple(current.version):
-        task.log(
-            f"No newer approved release of {current.app.identifier} than {current.version}; approve one first.",
-            level=LogLevel.INFO,
-        )
+    update = kabinet.get_release_update(current.id).update
+    if update is None:
+        task.log(f"{current.app.identifier} {current.version} is the newest release.", level=LogLevel.INFO)
         return pod
+    # Before anybody is asked: an approval is no use for what this host cannot run.
+    _best_flavour(context, update.release.flavours)
+
+    approver = kabinet.get_release_approval(approval_id).approver.sub
+    newest = next(
+        (
+            a
+            for a in _usable_approvals(kabinet, context)
+            if a.release.id == update.release.id and a.approver.sub == approver
+        ),
+        None,
+    ) or _approval_from_callers(rekuest, task, update.release)
+    if newest.approver.sub != approver:
+        raise PlacementError("The update must be approved by the user the app runs as now: it would act as someone else.")
 
     new_pod = _install(kabinet, unlok, task, context, newest)
     task.log(f"Waiting for {newest.release.version} to enroll before removing {current.version}.", level=LogLevel.INFO)

@@ -943,3 +943,50 @@ def test_a_declined_approval_installs_nothing(monkeypatch):
     task = CallerTask(deny="not on this host")
     with pytest.raises(D.PlacementError, match="declined: not on this host"):
         auto_install(monkeypatch, CallerRekuest([SimpleNamespace(id="impl-ui")]), task)
+
+
+# --- upgrade ----------------------------------------------------------------------------------
+
+
+def upgrade(monkeypatch, rekuest, task, approvals=()):
+    """Upgrade u1's app from r1 to r2, with the deploy itself stubbed out."""
+    pod = make_pod("old")
+    pod.deployment.flavour.release.id = "r1"
+    old = FakeContainer("old", pod_key="old", **{D.LABEL_APPROVAL: "a1"})
+    newer = SimpleNamespace(id="r2", version="1.1", app=SimpleNamespace(identifier="app"), flavours=["flavour"])
+    kabinet = SimpleNamespace(
+        get_release_update=lambda _id: SimpleNamespace(update=SimpleNamespace(release=newer)),
+        get_release_approval=lambda _id: approval_of("u1", "r1"),
+        delete_pod=lambda _id: None,
+    )
+    installed = []
+    task.log = lambda *_args, **_kwargs: None
+    monkeypatch.setattr(D, "_usable_approvals", lambda _k, _c: list(approvals))
+    monkeypatch.setattr(D, "_best_flavour", lambda _c, flavours: flavours[0])
+    monkeypatch.setattr(D, "_install", lambda _k, _u, _t, _c, approval: installed.append(approval) or make_pod("new"))
+    monkeypatch.setattr(D, "_await_enrolled", lambda *_args: None)
+    monkeypatch.setattr(D, "_revoke_key", lambda *_args: None)
+    with Koil():
+        D.upgrade.__wrapped__(pod, make_ctx(FakeDocker([old])), kabinet, SimpleNamespace(), rekuest, task)
+    return old, installed
+
+
+def approval_of(user, release):
+    return SimpleNamespace(approver=SimpleNamespace(sub=user), release=SimpleNamespace(id=release, version="1.1"))
+
+
+def test_an_upgrade_nobody_approved_is_asked_for(monkeypatch):
+    task = CallerTask(approval=approval_of("u1", "r2"))
+    # Somebody else's approval would run the app as them.
+    others = [approval_of("u2", "r2"), approval_of("u1", "r1")]
+
+    old, installed = upgrade(monkeypatch, CallerRekuest([SimpleNamespace(id="impl-ui")]), task, others)
+
+    assert task.calls[0][1] == ("r2", D.AGENT_IDENTIFIER)
+    assert installed == [task.approval] and old.removed
+
+
+def test_an_upgrade_approved_by_another_user_is_refused(monkeypatch):
+    task = CallerTask(approval=approval_of("u2", "r2"))
+    with pytest.raises(D.PlacementError, match="act as someone else"):
+        upgrade(monkeypatch, CallerRekuest([SimpleNamespace(id="impl-ui")]), task)
